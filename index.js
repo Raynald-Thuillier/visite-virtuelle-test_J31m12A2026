@@ -24,11 +24,22 @@
   // Grab elements from DOM.
   var panoElement = document.querySelector('#pano');
   var sceneNameElement = document.querySelector('#titleBar .sceneName');
-  var sceneListElement = document.querySelector('#sceneList');
-  var sceneElements = document.querySelectorAll('#sceneList .scene');
-  var sceneListToggleElement = document.querySelector('#sceneListToggle');
-  var autorotateToggleElement = document.querySelector('#autorotateToggle');
+  var floatingSceneListElement = document.querySelector('#floatingSceneList');
+  var floatingSceneNavElement = document.querySelector('#floatingSceneNav');
+  var floatingSceneNavToggleElement = document.querySelector('#floatingSceneNavToggle');
   var fullscreenToggleElement = document.querySelector('#fullscreenToggle');
+  var cornerNavUpElement = document.querySelector('#cornerNavUp');
+  var cornerNavRightElement = document.querySelector('#cornerNavRight');
+  var cornerNavLeftElement = document.querySelector('#cornerNavLeft');
+  var cornerNavDownElement = document.querySelector('#cornerNavDown');
+  var customInfoModalElement = document.querySelector('#custom-info-modal');
+  var customInfoDialogElement = customInfoModalElement.querySelector('.custom-info-dialog');
+  var customInfoCloseElement = customInfoModalElement.querySelector('.custom-info-close');
+  var customInfoImageElement = customInfoModalElement.querySelector('.custom-info-image');
+  var customInfoTitleElement = customInfoModalElement.querySelector('#custom-info-title');
+  var customInfoTextElement = customInfoModalElement.querySelector('.custom-info-text');
+  var customInfoSpecsElement = customInfoModalElement.querySelector('.custom-info-specs');
+  var customInfoTriggerElement = null;
 
   // Detect desktop or mobile mode.
   if (window.matchMedia) {
@@ -87,7 +98,6 @@
       view: view,
       pinFirstLevel: true
     });
-
     // Create link hotspots.
     data.linkHotspots.forEach(function(hotspot) {
       var element = createLinkHotspotElement(hotspot);
@@ -106,19 +116,35 @@
       view: view
     };
   });
+  var floatingSceneElements = [];
+  var idleSweepTimer = null;
+  var resumeSweepTimer = null;
+  var idleSweepDisabled = false;
+  var activeScene = null;
+  var sceneTransitionLocked = false;
+  var sceneTransitionTimer = null;
 
-  // Set up autorotate, if enabled.
-  var autorotate = Marzipano.autorotate({
-    yawSpeed: 0.03,
-    targetPitch: 0,
-    targetFov: Math.PI/2
+  data.scenes.forEach(function(sceneData) {
+    var item = document.createElement('li');
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'floating-scene';
+    button.setAttribute('data-id', sceneData.id);
+    button.textContent = capitalize(sceneData.name);
+    button.addEventListener('click', function() {
+      switchScene(findSceneById(sceneData.id));
+      collapseFloatingSceneNav();
+    });
+    item.appendChild(button);
+    floatingSceneListElement.appendChild(item);
+    floatingSceneElements.push(button);
   });
-  if (data.settings.autorotateEnabled) {
-    autorotateToggleElement.classList.add('enabled');
-  }
 
-  // Set handler for autorotate toggle.
-  autorotateToggleElement.addEventListener('click', toggleAutorotate);
+  floatingSceneNavToggleElement.addEventListener('click', function() {
+    var expanded = floatingSceneNavElement.classList.toggle('expanded');
+    floatingSceneNavToggleElement.setAttribute('aria-label', expanded ? 'Replier le menu des pièces' : 'Déplier le menu des pièces');
+    floatingSceneNavToggleElement.setAttribute('title', expanded ? 'Replier le menu des pièces' : 'Déplier le menu des pièces');
+  });
 
   // Set up fullscreen mode, if supported.
   if (screenfull.enabled && data.settings.fullscreenButton) {
@@ -137,31 +163,7 @@
     document.body.classList.add('fullscreen-disabled');
   }
 
-  // Set handler for scene list toggle.
-  sceneListToggleElement.addEventListener('click', toggleSceneList);
-
-  // Start with the scene list open on desktop.
-  if (!document.body.classList.contains('mobile')) {
-    showSceneList();
-  }
-
-  // Set handler for scene switch.
-  scenes.forEach(function(scene) {
-    var el = document.querySelector('#sceneList .scene[data-id="' + scene.data.id + '"]');
-    el.addEventListener('click', function() {
-      switchScene(scene);
-      // On mobile, hide scene list after selecting a scene.
-      if (document.body.classList.contains('mobile')) {
-        hideSceneList();
-      }
-    });
-  });
-
   // DOM elements for view controls.
-  var viewUpElement = document.querySelector('#viewUp');
-  var viewDownElement = document.querySelector('#viewDown');
-  var viewLeftElement = document.querySelector('#viewLeft');
-  var viewRightElement = document.querySelector('#viewRight');
   var viewInElement = document.querySelector('#viewIn');
   var viewOutElement = document.querySelector('#viewOut');
 
@@ -171,77 +173,221 @@
 
   // Associate view controls with elements.
   var controls = viewer.controls();
-  controls.registerMethod('upElement',    new Marzipano.ElementPressControlMethod(viewUpElement,     'y', -velocity, friction), true);
-  controls.registerMethod('downElement',  new Marzipano.ElementPressControlMethod(viewDownElement,   'y',  velocity, friction), true);
-  controls.registerMethod('leftElement',  new Marzipano.ElementPressControlMethod(viewLeftElement,   'x', -velocity, friction), true);
-  controls.registerMethod('rightElement', new Marzipano.ElementPressControlMethod(viewRightElement,  'x',  velocity, friction), true);
   controls.registerMethod('inElement',    new Marzipano.ElementPressControlMethod(viewInElement,  'zoom', -velocity, friction), true);
   controls.registerMethod('outElement',   new Marzipano.ElementPressControlMethod(viewOutElement, 'zoom',  velocity, friction), true);
+
+  function navigationMovement(axis, direction) {
+    var lastElapsed = 0;
+    return function() {
+      return function(parameters, elapsed) {
+        var delta = Math.max(0, elapsed - lastElapsed) / 1000;
+        lastElapsed = elapsed;
+        var speed = 0.28;
+        if (axis === 'yaw') {
+          parameters.yaw += direction * speed * delta;
+        } else {
+          parameters.pitch += direction * speed * delta;
+        }
+        return parameters;
+      };
+    };
+  }
+
+  function startCornerNavigation(axis, direction) {
+    viewer.startMovement(navigationMovement(axis, direction));
+  }
+
+  function stopCornerNavigation() {
+    viewer.stopMovement();
+    if (idleSweepDisabled) {
+      scheduleResumeSweep();
+    } else {
+      resetIdleSweepTimer();
+    }
+  }
+
+  function bindCornerNavigation(element, axis, direction) {
+    element.addEventListener('mousedown', function(event) {
+      event.preventDefault();
+      startCornerNavigation(axis, direction);
+    });
+    document.addEventListener('mouseup', stopCornerNavigation);
+    element.addEventListener('mouseleave', function(event) {
+      if (event.buttons === 0) {
+        stopCornerNavigation();
+      }
+    });
+    element.addEventListener('touchstart', function(event) {
+      event.preventDefault();
+      startCornerNavigation(axis, direction);
+    });
+    element.addEventListener('touchend', stopCornerNavigation);
+    element.addEventListener('touchcancel', stopCornerNavigation);
+  }
+
+  bindCornerNavigation(cornerNavUpElement, 'pitch', 1);
+  bindCornerNavigation(cornerNavRightElement, 'yaw', 1);
+  bindCornerNavigation(cornerNavLeftElement, 'yaw', -1);
+  bindCornerNavigation(cornerNavDownElement, 'pitch', -1);
 
   function sanitize(s) {
     return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;');
   }
 
+  function capitalize(s) {
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
   function switchScene(scene) {
-    stopAutorotate();
-    scene.view.setParameters(scene.data.initialViewParameters);
-    scene.scene.switchTo();
-    startAutorotate();
-    updateSceneName(scene);
-    updateSceneList(scene);
+    if (sceneTransitionLocked || activeScene === scene) {
+      return;
+    }
+
+    if (!activeScene) {
+      scene.view.setParameters(scene.data.initialViewParameters);
+      scene.scene.switchTo();
+      activeScene = scene;
+      updateSceneName(scene);
+      updateSceneList(scene);
+      resetIdleSweepTimer();
+      return;
+    }
+
+    sceneTransitionLocked = true;
+    document.body.classList.add('scene-transition-lock');
+    panoElement.classList.add('scene-transitioning');
+
+    window.clearTimeout(sceneTransitionTimer);
+    sceneTransitionTimer = window.setTimeout(function() {
+      scene.view.setParameters(scene.data.initialViewParameters);
+      scene.scene.switchTo();
+      activeScene = scene;
+      updateSceneName(scene);
+      updateSceneList(scene);
+      resetIdleSweepTimer();
+      panoElement.classList.remove('scene-transitioning');
+
+      sceneTransitionTimer = window.setTimeout(function() {
+        sceneTransitionLocked = false;
+        document.body.classList.remove('scene-transition-lock');
+      }, 500);
+    }, 180);
   }
 
   function updateSceneName(scene) {
-    sceneNameElement.innerHTML = sanitize(scene.data.name);
+    sceneNameElement.innerHTML = sanitize(capitalize(scene.data.name));
   }
 
-  function updateSceneList(scene) {
-    for (var i = 0; i < sceneElements.length; i++) {
-      var el = sceneElements[i];
-      if (el.getAttribute('data-id') === scene.data.id) {
-        el.classList.add('current');
-      } else {
-        el.classList.remove('current');
+  function sweepMovement() {
+    var startYaw = null;
+    return function(parameters, elapsed) {
+      if (startYaw === null) {
+        startYaw = parameters.yaw;
       }
-    }
+      parameters.yaw = startYaw + Math.sin(elapsed / 1000 * 0.08) * 0.35;
+      return parameters;
+    };
   }
 
-  function showSceneList() {
-    sceneListElement.classList.add('enabled');
-    sceneListToggleElement.classList.add('enabled');
-  }
-
-  function hideSceneList() {
-    sceneListElement.classList.remove('enabled');
-    sceneListToggleElement.classList.remove('enabled');
-  }
-
-  function toggleSceneList() {
-    sceneListElement.classList.toggle('enabled');
-    sceneListToggleElement.classList.toggle('enabled');
-  }
-
-  function startAutorotate() {
-    if (!autorotateToggleElement.classList.contains('enabled')) {
+  function startIdleSweep() {
+    if (idleSweepDisabled) {
       return;
     }
-    viewer.startMovement(autorotate);
-    viewer.setIdleMovement(3000, autorotate);
+    viewer.startMovement(sweepMovement);
   }
 
-  function stopAutorotate() {
-    viewer.stopMovement();
-    viewer.setIdleMovement(Infinity);
-  }
-
-  function toggleAutorotate() {
-    if (autorotateToggleElement.classList.contains('enabled')) {
-      autorotateToggleElement.classList.remove('enabled');
-      stopAutorotate();
-    } else {
-      autorotateToggleElement.classList.add('enabled');
-      startAutorotate();
+  function resetIdleSweepTimer() {
+    if (idleSweepDisabled) {
+      return;
     }
+    window.clearTimeout(idleSweepTimer);
+    viewer.stopMovement();
+    idleSweepTimer = window.setTimeout(startIdleSweep, 5000);
+  }
+
+  function disableIdleSweep(stopMovement) {
+    idleSweepDisabled = true;
+    window.clearTimeout(idleSweepTimer);
+    if (stopMovement) {
+      viewer.stopMovement();
+    }
+  }
+
+  function scheduleResumeSweep() {
+    window.clearTimeout(resumeSweepTimer);
+    resumeSweepTimer = window.setTimeout(function() {
+      idleSweepDisabled = false;
+      resumeSweepTimer = null;
+      startIdleSweep();
+    }, 5000);
+  }
+
+  function isPhysicalNavigationKey(event) {
+    var code = event.code;
+    return code === 'KeyW' || code === 'KeyA' || code === 'KeyS' || code === 'KeyD' ||
+      code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight';
+  }
+
+  var idleSweepEvents = [ 'mousemove', 'mousedown', 'wheel', 'keydown', 'touchstart', 'touchmove' ];
+  idleSweepEvents.forEach(function(eventName) {
+    document.addEventListener(eventName, function(event) {
+      if (eventName === 'mousedown') {
+        var cornerTarget = event.target && event.target.closest && event.target.closest('.corner-nav');
+        if (cornerTarget) {
+          window.clearTimeout(resumeSweepTimer);
+          disableIdleSweep(false);
+        } else {
+          disableIdleSweep(true);
+          scheduleResumeSweep();
+        }
+        return;
+      }
+      if (eventName === 'keydown' && isPhysicalNavigationKey(event)) {
+        disableIdleSweep(true);
+        scheduleResumeSweep();
+        return;
+      }
+      if (event.target && event.target.closest && event.target.closest('.corner-nav')) {
+        return;
+      }
+      if (idleSweepDisabled) {
+        scheduleResumeSweep();
+        return;
+      }
+      resetIdleSweepTimer();
+    });
+  });
+
+  function updateSceneList(scene) {
+    for (var j = 0; j < floatingSceneElements.length; j++) {
+      var floatingEl = floatingSceneElements[j];
+      if (floatingEl.getAttribute('data-id') === scene.data.id) {
+        floatingEl.classList.add('current');
+        floatingEl.setAttribute('aria-current', 'page');
+        floatingEl.parentNode.classList.add('current-item');
+        var itemRect = floatingEl.parentNode.getBoundingClientRect();
+        var listRect = floatingSceneListElement.getBoundingClientRect();
+        var targetTop = floatingSceneListElement.scrollTop +
+          itemRect.top - listRect.top -
+          (floatingSceneListElement.clientHeight - itemRect.height) / 2;
+        if (floatingSceneListElement.scrollTo) {
+          floatingSceneListElement.scrollTo({ top: targetTop, behavior: 'smooth' });
+        } else {
+          floatingSceneListElement.scrollTop = targetTop;
+        }
+      } else {
+        floatingEl.classList.remove('current');
+        floatingEl.removeAttribute('aria-current');
+        floatingEl.parentNode.classList.remove('current-item');
+      }
+
+    }
+  }
+
+  function collapseFloatingSceneNav() {
+    floatingSceneNavElement.classList.remove('expanded');
+    floatingSceneNavToggleElement.setAttribute('aria-label', 'Déplier le menu des pièces');
+    floatingSceneNavToggleElement.setAttribute('title', 'Déplier le menu des pièces');
   }
 
   function createLinkHotspotElement(hotspot) {
@@ -250,6 +396,10 @@
     var wrapper = document.createElement('div');
     wrapper.classList.add('hotspot');
     wrapper.classList.add('link-hotspot');
+    wrapper.classList.add('link-hotspot-navigation');
+
+    var targetSceneData = findSceneDataById(hotspot.target);
+    wrapper.title = 'Naviguer vers ' + targetSceneData.name;
 
     // Create image element.
     var icon = document.createElement('img');
@@ -276,7 +426,7 @@
     var tooltip = document.createElement('div');
     tooltip.classList.add('hotspot-tooltip');
     tooltip.classList.add('link-hotspot-tooltip');
-    tooltip.innerHTML = findSceneDataById(hotspot.target).name;
+    tooltip.innerHTML = capitalize(targetSceneData.name);
 
     wrapper.appendChild(icon);
     wrapper.appendChild(tooltip);
@@ -286,12 +436,15 @@
 
   function createInfoHotspotElement(hotspot) {
 
-    // Create wrapper element to hold icon and tooltip.
+    // Create wrapper element to hold the info icon.
     var wrapper = document.createElement('div');
     wrapper.classList.add('hotspot');
     wrapper.classList.add('info-hotspot');
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute('role', 'button');
+    wrapper.setAttribute('aria-label', 'Informations : ' + hotspot.title);
 
-    // Create hotspot/tooltip header.
+    // Create hotspot header.
     var header = document.createElement('div');
     header.classList.add('info-hotspot-header');
 
@@ -303,52 +456,20 @@
     icon.classList.add('info-hotspot-icon');
     iconWrapper.appendChild(icon);
 
-    // Create title element.
-    var titleWrapper = document.createElement('div');
-    titleWrapper.classList.add('info-hotspot-title-wrapper');
-    var title = document.createElement('div');
-    title.classList.add('info-hotspot-title');
-    title.innerHTML = hotspot.title;
-    titleWrapper.appendChild(title);
-
-    // Create close element.
-    var closeWrapper = document.createElement('div');
-    closeWrapper.classList.add('info-hotspot-close-wrapper');
-    var closeIcon = document.createElement('img');
-    closeIcon.src = 'img/close.png';
-    closeIcon.classList.add('info-hotspot-close-icon');
-    closeWrapper.appendChild(closeIcon);
-
-    // Construct header element.
     header.appendChild(iconWrapper);
-    header.appendChild(titleWrapper);
-    header.appendChild(closeWrapper);
-
-    // Create text element.
-    var text = document.createElement('div');
-    text.classList.add('info-hotspot-text');
-    text.innerHTML = hotspot.text;
-
-    // Place header and text into wrapper element.
     wrapper.appendChild(header);
-    wrapper.appendChild(text);
 
-    // Create a modal for the hotspot content to appear on mobile mode.
-    var modal = document.createElement('div');
-    modal.innerHTML = wrapper.innerHTML;
-    modal.classList.add('info-hotspot-modal');
-    document.body.appendChild(modal);
-
-    var toggle = function() {
-      wrapper.classList.toggle('visible');
-      modal.classList.toggle('visible');
+    var open = function() {
+      openCustomInfoModal(hotspot, wrapper);
     };
 
-    // Show content when hotspot is clicked.
-    wrapper.querySelector('.info-hotspot-header').addEventListener('click', toggle);
-
-    // Hide content when close icon is clicked.
-    modal.querySelector('.info-hotspot-close-wrapper').addEventListener('click', toggle);
+    header.addEventListener('click', open);
+    wrapper.addEventListener('keydown', function(event) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        open();
+      }
+    });
 
     // Prevent touch and scroll events from reaching the parent element.
     // This prevents the view control logic from interfering with the hotspot.
@@ -356,6 +477,55 @@
 
     return wrapper;
   }
+
+  function openCustomInfoModal(hotspot, triggerElement) {
+    customInfoTriggerElement = triggerElement;
+    customInfoTitleElement.textContent = hotspot.title;
+    customInfoTextElement.textContent = hotspot.text;
+    customInfoSpecsElement.innerHTML = '';
+
+    if (hotspot.image) {
+      customInfoImageElement.src = hotspot.image;
+      customInfoImageElement.alt = hotspot.title;
+      customInfoImageElement.hidden = false;
+    } else {
+      customInfoImageElement.removeAttribute('src');
+      customInfoImageElement.alt = '';
+      customInfoImageElement.hidden = true;
+    }
+
+    if (hotspot.specs && hotspot.specs.length) {
+      hotspot.specs.forEach(function(spec) {
+        var item = document.createElement('li');
+        item.textContent = spec;
+        customInfoSpecsElement.appendChild(item);
+      });
+    }
+
+    customInfoModalElement.classList.add('visible');
+    customInfoModalElement.setAttribute('aria-hidden', 'false');
+    customInfoCloseElement.focus();
+  }
+
+  function closeCustomInfoModal() {
+    customInfoModalElement.classList.remove('visible');
+    customInfoModalElement.setAttribute('aria-hidden', 'true');
+    if (customInfoTriggerElement) {
+      customInfoTriggerElement.focus();
+    }
+  }
+
+  customInfoCloseElement.addEventListener('click', closeCustomInfoModal);
+  customInfoModalElement.addEventListener('click', function(event) {
+    if (event.target === customInfoModalElement) {
+      closeCustomInfoModal();
+    }
+  });
+  document.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape' && customInfoModalElement.classList.contains('visible')) {
+      closeCustomInfoModal();
+    }
+  });
 
   // Prevent touch and scroll events from reaching the parent element.
   function stopTouchAndScrollEventPropagation(element, eventList) {

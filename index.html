@@ -1,8 +1,11 @@
 <!DOCTYPE html>
 <html>
 <head>
-<title>Project Title</title>
+<title>Visite virtuelle immobilière</title>
 <meta charset="utf-8">
+<meta property="og:title" content="Visite virtuelle immobilière">
+<meta property="og:description" content="Découvrez la cuisine, la salle et le couloir en immersion 360° grâce à cette visite virtuelle interactive.">
+<meta property="og:type" content="website">
 <meta name="viewport" content="target-densitydpi=device-dpi, width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, minimal-ui" />
 <style> @-ms-viewport { width: device-width; } </style>
 <link rel="stylesheet" href="vendor/reset.min.css">
@@ -12,61 +15,56 @@
 
 <div id="pano"></div>
 
-<div id="sceneList">
-  <ul class="scenes">
-    
-      <a href="javascript:void(0)" class="scene" data-id="0-cuisine">
-        <li class="text">cuisine</li>
-      </a>
-    
-      <a href="javascript:void(0)" class="scene" data-id="1-salle">
-        <li class="text">salle</li>
-      </a>
-    
-      <a href="javascript:void(0)" class="scene" data-id="2-couloir">
-        <li class="text">couloir</li>
-      </a>
-    
-  </ul>
-</div>
+<nav id="floatingSceneNav" aria-label="Navigation entre les pièces">
+  <button type="button" id="floatingSceneNavToggle" aria-label="Déplier le menu des pièces" title="Déplier le menu des pièces">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M8 10l4 4 4-4" />
+    </svg>
+  </button>
+  <ul id="floatingSceneList"></ul>
+</nav>
 
 <div id="titleBar">
+  <div id="viewZoomBar" aria-label="Contrôles du zoom">
+    <a href="javascript:void(0)" id="viewIn" class="zoomControlButton" aria-label="Zoom avant" title="Zoom avant">
+      <img class="icon" src="img/plus.png">
+    </a>
+    <a href="javascript:void(0)" id="viewOut" class="zoomControlButton" aria-label="Zoom arrière" title="Zoom arrière">
+      <img class="icon" src="img/minus.png">
+    </a>
+  </div>
   <h1 class="sceneName"></h1>
 </div>
-
-<a href="javascript:void(0)" id="autorotateToggle">
-  <img class="icon off" src="img/play.png">
-  <img class="icon on" src="img/pause.png">
-</a>
 
 <a href="javascript:void(0)" id="fullscreenToggle">
   <img class="icon off" src="img/fullscreen.png">
   <img class="icon on" src="img/windowed.png">
 </a>
 
-<a href="javascript:void(0)" id="sceneListToggle">
-  <img class="icon off" src="img/expand.png">
-  <img class="icon on" src="img/collapse.png">
-</a>
+<button type="button" id="cornerNavUp" class="corner-nav corner-nav-up" aria-label="Naviguer vers le haut" title="Naviguer vers le haut">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+</button>
+<button type="button" id="cornerNavRight" class="corner-nav corner-nav-right" aria-label="Naviguer vers la droite" title="Naviguer vers la droite">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7" /></svg>
+</button>
+<button type="button" id="cornerNavLeft" class="corner-nav corner-nav-left" aria-label="Naviguer vers la gauche" title="Naviguer vers la gauche">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 5l-7 7 7 7" /></svg>
+</button>
+<button type="button" id="cornerNavDown" class="corner-nav corner-nav-down" aria-label="Naviguer vers le bas" title="Naviguer vers le bas">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
+</button>
 
-<a href="javascript:void(0)" id="viewUp" class="viewControlButton viewControlButton-1">
-  <img class="icon" src="img/up.png">
-</a>
-<a href="javascript:void(0)" id="viewDown" class="viewControlButton viewControlButton-2">
-  <img class="icon" src="img/down.png">
-</a>
-<a href="javascript:void(0)" id="viewLeft" class="viewControlButton viewControlButton-3">
-  <img class="icon" src="img/left.png">
-</a>
-<a href="javascript:void(0)" id="viewRight" class="viewControlButton viewControlButton-4">
-  <img class="icon" src="img/right.png">
-</a>
-<a href="javascript:void(0)" id="viewIn" class="viewControlButton viewControlButton-5">
-  <img class="icon" src="img/plus.png">
-</a>
-<a href="javascript:void(0)" id="viewOut" class="viewControlButton viewControlButton-6">
-  <img class="icon" src="img/minus.png">
-</a>
+<div id="custom-info-modal" class="custom-info-modal" aria-hidden="true">
+  <div class="custom-info-dialog" role="dialog" aria-modal="true" aria-labelledby="custom-info-title">
+    <button type="button" class="custom-info-close" aria-label="Fermer">&times;</button>
+    <img class="custom-info-image" alt="">
+    <div class="custom-info-content">
+      <h2 id="custom-info-title"></h2>
+      <p class="custom-info-text"></p>
+      <ul class="custom-info-specs"></ul>
+    </div>
+  </div>
+</div>
 
 <script src="vendor/screenfull.min.js" ></script>
 <script src="vendor/bowser.min.js" ></script>
